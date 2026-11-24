@@ -36,7 +36,7 @@
 #' specimens are available per site.
 #'
 #' The method fits a Phylogenetic Generalised Least Squares (PGLS) model on a
-#' large extant training dataset (Royer et al., n = 1847 species), then at
+#' large extant training dataset, then at
 #' prediction time adds a phylogenetic covariance correction that pulls each
 #' fossil occurrence's prediction toward the climate values of its closest
 #' extant relatives on the tree.
@@ -62,21 +62,23 @@
 #'   reach only the root, and any that fail placement outright, are reported in
 #'   `$unmatched_taxa`.
 #'
-#' @param taxonomy_scenario How to treat informal taxonomic names, which Dana
-#'   Royer's datasets mark with quotation marks (for example `"Cornophyllum"`).
-#'   `"formal_only"` (the default) censors every quoted rank, so an informal
-#'   name is never used as phylogenetic evidence. `"include_informal"` strips
-#'   the quotation marks and uses the reported name as a provisional placement
-#'   hypothesis; it is a sensitivity analysis, not a second best estimate.
+#' @param taxonomy_scenario How to treat uncertain taxonomic ranks marked by
+#'   quotation marks or trailing question marks. `"formal_only"` (the default)
+#'   skips marked ranks during placement. `"include_informal"` removes the
+#'   markers and tries the reported names provisionally for sensitivity analysis.
 #'
 #' @return A list with seven elements:
 #' * `results` - a data frame of site-level MAT and MAP estimates with columns
 #'   `site`, `MAT.PIP` (degrees C), `MAP.PIP` (cm), `n_species`, `MAT.PIP.error`
 #'   (+/- degrees C), `MAP.PIP.error.plus`, and `MAP.PIP.error.minus` (cm). MAP is a
 #'   geometric site mean, averaged on the log scale and back-transformed.
-#'   Uncertainty columns are RMSE-based, from 10-fold site-grouped
-#'   cross-validation in Boyko et al. (in prep), and do not reflect
-#'   phylogenetic placement uncertainty.
+#'   `MAT.PIP.lower_95`, `MAT.PIP.upper_95`, `MAP.PIP.lower_95`, and
+#'   `MAP.PIP.upper_95` give nominal 95% site prediction intervals in response
+#'   units. They combine the joint prediction-error covariance of the
+#'   occurrences with a shared site discrepancy estimated from held-out site
+#'   errors. They condition on fitted model parameters, placements, site ages,
+#'   and imputed traits. The `*.error*` columns retain the cross-validation RMSE
+#'   summaries supplied in earlier versions.
 #' * `species_predictions` - a data frame of per-occurrence estimates with
 #'   columns `fossil_name`, `site`, `species`, `morphotype`, `age_ma`,
 #'   `MAT.PIP`, and `MAP.PIP`.
@@ -115,12 +117,13 @@
 #'
 #' @examples
 #' \dontrun{
-#' # Add required taxonomy and age columns to McAbeeExample
+#' # Illustrative taxonomy and caller-supplied site ages on raw leaf data
 #' fossil_data <- McAbeeExample
 #' fossil_data$genus  <- "Betula"
 #' fossil_data$family <- "Betulaceae"
 #' fossil_data$order  <- "Fagales"
-#' fossil_data$age_ma <- 52.0
+#' site_ages <- c("McAbee H1" = 52.0, "McAbee H2" = 52.0)
+#' fossil_data$age_ma <- unname(site_ages[fossil_data$Site])
 #'
 #' results <- dilp_pgls(fossil_data)
 #' results$results
@@ -236,7 +239,7 @@ dilp_pgls <- function(specimen_data,
   # An occurrence is identified by its binomial where one was assigned, and by
   # its morphotype otherwise. Collapsing every unnamed morphotype at a site
   # into a single "species" would silently merge distinct fossils.
-  genus_label     <- .pgls_strip_quotes(taxonomy$genus)
+  genus_label     <- .pgls_strip_taxon_markers(taxonomy$genus)
   species_epithet <- .pgls_strip_quotes(taxonomy$species)
   genus_label[is.na(genus_label)]         <- ""
   species_epithet[is.na(species_epithet)] <- ""
@@ -357,14 +360,16 @@ dilp_pgls <- function(specimen_data,
   # ------------------------------------------------------------------
   # 9. Build design matrices and predict per occurrence
   # ------------------------------------------------------------------
-  design <- function(traits) {
+  design <- function(traits, beta) {
     X <- cbind(`(Intercept)` = 1, as.matrix(traits))
-    X[, names(pgls_beta_mat), drop = FALSE]
+    X[, names(beta), drop = FALSE]
   }
+  X_mat <- design(trait_mat, pgls_beta_mat)
+  X_map <- design(trait_map, pgls_beta_map)
 
-  sp_site$MAT.PIP <- as.numeric(design(trait_mat) %*% pgls_beta_mat) +
+  sp_site$MAT.PIP <- as.numeric(X_mat %*% pgls_beta_mat) +
                        phylo_adj_mat[sp_site$fossil_name]
-  log_map_pip     <- as.numeric(design(trait_map) %*% pgls_beta_map) +
+  log_map_pip     <- as.numeric(X_map %*% pgls_beta_map) +
                        phylo_adj_map[sp_site$fossil_name]
   sp_site$MAP.PIP <- exp(log_map_pip)
 
@@ -385,20 +390,26 @@ dilp_pgls <- function(specimen_data,
   sp_site$.log_map <- NULL
 
   # ------------------------------------------------------------------
-  # 11. Attach RMSE-based uncertainty from 10-fold site-grouped
-  #     cross-validation (Boyko et al., in prep). MAT error is symmetric
-  #     (degrees C); MAP errors are asymmetric, back-transformed from the log scale.
+  # 11. Compute nominal site intervals. Keep the earlier RMSE summaries
+  #     available for callers that use the original error columns.
   # ------------------------------------------------------------------
   log_map_site <- log(results$MAP.PIP)
   results$MAT.PIP.error       <- pgls_rmse_mat
   results$MAP.PIP.error.plus  <- exp(log_map_site + pgls_rmse_log_map) - results$MAP.PIP
   results$MAP.PIP.error.minus <- results$MAP.PIP - exp(log_map_site - pgls_rmse_log_map)
 
-  message(
-    "Uncertainty columns (MAT.PIP.error, MAP.PIP.error.*) are RMSE-based, ",
-    "derived from 10-fold site-grouped cross-validation reported in ",
-    "Boyko et al. (in prep). They do not account for phylogenetic placement uncertainty."
+  half_width_mat <- .pgls_site_half_width(
+    X_mat, phylomat, fossil_occurrences, sp_site$site, results$site,
+    pgls_lambda_mat, pgls_uncertainty_mat
   )
+  half_width_map <- .pgls_site_half_width(
+    X_map, phylomat, fossil_occurrences, sp_site$site, results$site,
+    pgls_lambda_map, pgls_uncertainty_map
+  )
+  results$MAT.PIP.lower_95 <- results$MAT.PIP - half_width_mat
+  results$MAT.PIP.upper_95 <- results$MAT.PIP + half_width_mat
+  results$MAP.PIP.lower_95 <- exp(log_map_site - half_width_map)
+  results$MAP.PIP.upper_95 <- exp(log_map_site + half_width_map)
 
   list(
     results             = as.data.frame(results),
@@ -414,18 +425,51 @@ dilp_pgls <- function(specimen_data,
   )
 }
 
+# The rooted scaffold supplies all three covariance blocks. Preserve the
+# unscaled diagonals and include the calibration fit's diagonal jitter.
+.pgls_site_half_width <- function(X, phylomat, fossil_tips, occurrence_sites,
+                                  sites, lambda, calibration) {
+  training_tips <- rownames(calibration$X)
+  V_train <- phylomat[training_tips, training_tips, drop = FALSE]
+  training_diagonal <- diag(V_train) + 1e-6
+  V_train <- V_train * lambda
+  diag(V_train) <- training_diagonal
+  C <- phylomat[fossil_tips, training_tips, drop = FALSE] * lambda
+  weights <- t(solve(V_train, t(C)))
+  A <- X - weights %*% calibration$X
+
+  groups <- split(seq_along(fossil_tips), factor(occurrence_sites, levels = sites))
+  variance <- vapply(groups, function(i) {
+    tips <- fossil_tips[i]
+    V_fossil <- phylomat[tips, tips, drop = FALSE] * lambda
+    diag(V_fossil) <- phylomat[cbind(tips, tips)]
+    A_site <- A[i, , drop = FALSE]
+    S <- calibration$sigma2 * (V_fossil -
+      tcrossprod(weights[i, , drop = FALSE], C[i, , drop = FALSE])) +
+      tcrossprod(A_site %*% calibration$beta_vcov, A_site)
+    # The variance of an equally weighted mean is the mean of the entire
+    # covariance block, including the off-diagonal occurrence covariances.
+    mean(S)
+  }, numeric(1))
+
+  if (any(!is.finite(variance) | variance < -1e-8)) {
+    stop("Invalid site prediction variance.")
+  }
+  stats::qnorm(0.975) * sqrt(pmax(variance, 0) + calibration$tau2)
+}
+
 
 # ----------------------------------------------------------------------
-# Internal: informal (quoted) taxonomy handling
+# Internal: uncertain taxonomy handling
 #
-# Dana Royer (pers. comm., April 2026) specified that order, family, or genus
-# names inside quotation marks are informal and must not be used as
-# phylogenetic evidence in the primary analysis.
+# Quoted ranks and ranks with a trailing question mark are skipped during
+# placement in the primary analysis.
 # ----------------------------------------------------------------------
 # Straight and curly quotation marks, built from code points to keep this
 # file ASCII-only: " and the four Unicode marks U+2018, U+2019, U+201C, U+201D.
 .pgls_quote_marks <- c('"', vapply(c(8216L, 8217L, 8220L, 8221L),
                                    intToUtf8, character(1)))
+.pgls_question_suffix <- "[[:space:]]*[?]+$"
 
 .pgls_is_informal <- function(x) {
   x <- as.character(x)
@@ -433,7 +477,7 @@ dilp_pgls <- function(specimen_data,
   for (mark in .pgls_quote_marks) {
     informal <- informal | grepl(mark, x, fixed = TRUE)
   }
-  informal & !is.na(x)
+  informal | grepl(.pgls_question_suffix, .pgls_strip_quotes(x))
 }
 
 .pgls_strip_quotes <- function(x) {
@@ -442,6 +486,10 @@ dilp_pgls <- function(specimen_data,
     x <- gsub(mark, "", x, fixed = TRUE)
   }
   trimws(gsub("[[:space:]]+", " ", x))
+}
+
+.pgls_strip_taxon_markers <- function(x) {
+  sub(.pgls_question_suffix, "", .pgls_strip_quotes(x))
 }
 
 .pgls_normalise_taxon <- function(x) {
@@ -464,7 +512,7 @@ dilp_pgls <- function(specimen_data,
   for (rank in c("genus", "family", "order")) {
     reported <- .pgls_normalise_taxon(data[[paste0(rank, "_reported")]])
     informal <- .pgls_is_informal(reported)
-    cleaned  <- .pgls_normalise_taxon(.pgls_strip_quotes(reported))
+    cleaned  <- .pgls_normalise_taxon(.pgls_strip_taxon_markers(reported))
     if (scenario == "formal_only") cleaned[informal] <- "unknown"
 
     data[[paste0(rank, "_reported")]] <- reported

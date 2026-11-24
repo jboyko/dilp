@@ -31,8 +31,15 @@ test_that("results has one row per site with correct columns", {
   result  <- dilp_pgls(make_pgls_data())
   results <- result$results
   expect_s3_class(results, "data.frame")
-  expect_true(all(c("site", "MAT.PIP", "MAP.PIP", "n_species") %in% names(results)))
+  expect_true(all(c("site", "MAT.PIP", "MAP.PIP", "n_species",
+                    "MAT.PIP.lower_95", "MAT.PIP.upper_95",
+                    "MAP.PIP.lower_95", "MAP.PIP.upper_95") %in% names(results)))
   expect_equal(nrow(results), 2L)  # McAbeeExample has 2 sites
+  expect_true(all(results$MAT.PIP.lower_95 < results$MAT.PIP &
+                    results$MAT.PIP < results$MAT.PIP.upper_95))
+  expect_true(all(0 < results$MAP.PIP.lower_95 &
+                    results$MAP.PIP.lower_95 < results$MAP.PIP &
+                    results$MAP.PIP < results$MAP.PIP.upper_95))
 })
 
 test_that("species_predictions has one row per species-site pair", {
@@ -249,4 +256,18 @@ test_that("informal (quoted) taxonomy is censored unless asked for", {
 
   expect_true(all(formal$placement_log$placement_level == "family"))
   expect_true(all(informal$placement_log$placement_level == "genus"))
+})
+
+test_that("trailing question marks affect placement but preserve occurrence labels", {
+  d <- make_pgls_data()
+  d$genus <- '"Betula"?'
+
+  formal <- dilp_pgls(d)
+  provisional <- dilp_pgls(d, taxonomy_scenario = "include_informal")
+
+  expect_true(all(formal$placement_log$placement_level == "family"))
+  expect_true(all(provisional$placement_log$placement_level == "genus"))
+  expect_identical(formal$species_predictions$species,
+                   provisional$species_predictions$species)
+  expect_true(all(startsWith(formal$species_predictions$species, "Betula ")))
 })

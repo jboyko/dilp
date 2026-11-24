@@ -76,7 +76,11 @@ lma_pgls <- function(specimen_data) {
       n_occurrences = sum(!is.na(.data$log_lma)),
       n_missing_petiole = sum(.data$missing_petiole),
       all_missing = all(.data$missing_petiole),
-      LMA.PIP = if (n_occurrences > 0L) 10^mean(.data$log_lma, na.rm = TRUE) else NA_real_,
+      LMA.PIP = if (.data$n_occurrences > 0L) {
+        10^mean(.data$log_lma, na.rm = TRUE)
+      } else {
+        NA_real_
+      },
       .groups = "drop"
     )
   summaries <- as.data.frame(summaries)

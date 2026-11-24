@@ -144,42 +144,7 @@ dilp_pgls <- function(specimen_data,
 
   taxonomy_scenario <- match.arg(taxonomy_scenario)
 
-  # ------------------------------------------------------------------
-  # 1. Standardise column names and check what the caller supplied
-  # ------------------------------------------------------------------
-  colnames(specimen_data) <- colnameClean(specimen_data)
-
-  required_cols <- c("site", "morphotype", "genus", "family", "order", "age_ma")
-  missing_cols  <- required_cols[!required_cols %in% colnames(specimen_data)]
-  if (length(missing_cols) > 0) {
-    stop(paste("specimen_data is missing required columns:",
-               paste(missing_cols, collapse = ", ")))
-  }
-  if (!"species" %in% colnames(specimen_data)) {
-    specimen_data$species <- NA_character_
-  }
-
-  if (anyNA(specimen_data$site) ||
-      any(!nzchar(trimws(as.character(specimen_data$site))))) {
-    stop("Every row of specimen_data needs a site.")
-  }
-  if (anyNA(specimen_data$morphotype) ||
-      any(!nzchar(trimws(as.character(specimen_data$morphotype))))) {
-    stop("Every row of specimen_data needs a morphotype.")
-  }
-
-  specimen_data$age_ma <- suppressWarnings(as.numeric(specimen_data$age_ma))
-  if (any(!is.finite(specimen_data$age_ma)) || any(specimen_data$age_ma < 0)) {
-    stop("age_ma must be a finite, non-negative site age for every row.")
-  }
-  age_spread <- tapply(specimen_data$age_ma, specimen_data$site,
-                       function(x) diff(range(x)))
-  if (any(age_spread > 0)) {
-    warning("age_ma varies within site(s): ",
-            paste(names(age_spread)[age_spread > 0], collapse = ", "),
-            ". Occurrence ages are averaged within site-morphotype.",
-            call. = FALSE)
-  }
+  specimen_data <- .pgls_validate_specimens(specimen_data)
 
   # ------------------------------------------------------------------
   # 2. Process leaf traits and summarize them as in standard DiLP
@@ -194,8 +159,6 @@ dilp_pgls <- function(specimen_data,
   # Those are biologically real zeros, not missing data, and must be set
   # before imputation so the imputer never invents a tooth measurement.
   site_morphotype <- as.data.frame(traits$morphotype)
-  site_morphotype$site <- as.character(site_morphotype$site)
-  site_morphotype$morphotype <- as.character(site_morphotype$morphotype)
   untoothed <- !is.na(site_morphotype$margin) & site_morphotype$margin == 1
   for (col in .pgls_tooth_zero_cols) {
     site_morphotype[[col]][untoothed & !is.finite(site_morphotype[[col]])] <- 0
@@ -204,65 +167,8 @@ dilp_pgls <- function(specimen_data,
     untoothed & !is.finite(site_morphotype$perimeter_ratio)
   ] <- 1
 
-  # ------------------------------------------------------------------
-  # 4. Attach the taxonomy reported for each site-morphotype
-  # ------------------------------------------------------------------
-  taxonomy <- .pgls_morphotype_taxonomy(specimen_data)
-  taxonomy <- taxonomy[match(
-    paste(site_morphotype$site, site_morphotype$morphotype, sep = "\r"),
-    paste(taxonomy$site, taxonomy$morphotype, sep = "\r")
-  ), ]
-  if (anyNA(taxonomy$site)) {
-    stop("Failed to reattach taxonomy to one or more processed morphotypes.")
-  }
-
-  # An occurrence is identified by its binomial where one was assigned, and by
-  # its morphotype otherwise. Collapsing every unnamed morphotype at a site
-  # into a single "species" would silently merge distinct fossils.
-  genus_label     <- .pgls_strip_taxon_markers(taxonomy$genus)
-  species_epithet <- .pgls_strip_quotes(taxonomy$species)
-  genus_label[is.na(genus_label)]         <- ""
-  species_epithet[is.na(species_epithet)] <- ""
-  named_taxon <- gsub("[[:space:]]+", " ",
-                      trimws(paste(genus_label, species_epithet)))
-  site_morphotype$species <- ifelse(
-    nzchar(genus_label) & nzchar(species_epithet),
-    named_taxon,
-    site_morphotype$morphotype
-  )
-  site_morphotype$genus_reported  <- .pgls_normalise_taxon(taxonomy$genus)
-  site_morphotype$family_reported <- .pgls_normalise_taxon(taxonomy$family)
-  site_morphotype$order_reported  <- .pgls_normalise_taxon(taxonomy$order)
-
-  # ------------------------------------------------------------------
-  # 5. Aggregate morphotypes within species-by-site occurrences. Traits and
-  #    ages are never pooled across sites.
-  # ------------------------------------------------------------------
-  mean_or_na <- function(x) {
-    value <- mean(x, na.rm = TRUE)
-    if (is.nan(value)) NA_real_ else value
-  }
-
-  keys <- site_morphotype[, c("species", "site")]
-  sp_site <- stats::aggregate(
-    site_morphotype[, c("age_ma", .pgls_trait_cols)],
-    by = keys, FUN = mean_or_na
-  )
-  morphotypes <- stats::aggregate(
-    list(morphotype = site_morphotype$morphotype), by = keys,
-    FUN = function(x) paste(sort(unique(x)), collapse = "|")
-  )
-  reported <- stats::aggregate(
-    site_morphotype[, c("genus_reported", "family_reported", "order_reported")],
-    by = keys, FUN = .pgls_resolve_reported_taxon
-  )
-  sp_site <- merge(sp_site, morphotypes, by = c("species", "site"), sort = FALSE)
-  sp_site <- merge(sp_site, reported, by = c("species", "site"), sort = FALSE)
-
-  sp_site <- .pgls_apply_taxonomy_scenario(sp_site, taxonomy_scenario)
-  sp_site$fossil_name <- make.unique(gsub(
-    "[^[:alnum:]]+", "_", paste(sp_site$species, sp_site$site)
-  ))
+  sp_site <- .pgls_occurrences(specimen_data, site_morphotype,
+                               .pgls_trait_cols, taxonomy_scenario)
 
   # ------------------------------------------------------------------
   # 6. Impute missing predictors with the calibration-fitted imputers.
@@ -295,18 +201,7 @@ dilp_pgls <- function(specimen_data,
   tree          <- placement$tree
   placement_log <- placement$log
 
-  unmatched <- placement_log$placed & placement_log$placement_level == "root"
-  if (any(unmatched)) {
-    warning(sum(unmatched), " occurrence(s) matched no calibration taxon ",
-            "below the root and were placed at the root. See $unmatched_taxa.",
-            call. = FALSE)
-  }
-  if (any(!placement_log$placed)) {
-    failed <- placement_log[!placement_log$placed, ]
-    warning("Dropping ", nrow(failed), " occurrence(s) that failed ",
-            "phylogenetic placement: ",
-            paste(failed$fossil_name, collapse = ", "), call. = FALSE)
-  }
+  .pgls_warn_placement(placement_log)
 
   placed_names <- placement_log$fossil_name[placement_log$placed]
   keep         <- sp_site$fossil_name %in% placed_names
@@ -403,6 +298,104 @@ dilp_pgls <- function(specimen_data,
     processed_leaf_data = processed,
     processed_site_data = as.data.frame(traits$site)
   )
+}
+
+.pgls_validate_specimens <- function(specimen_data) {
+  colnames(specimen_data) <- colnameClean(specimen_data)
+
+  required_cols <- c("site", "morphotype", "genus", "family", "order", "age_ma")
+  missing_cols  <- required_cols[!required_cols %in% colnames(specimen_data)]
+  if (length(missing_cols) > 0) {
+    stop(paste("specimen_data is missing required columns:",
+               paste(missing_cols, collapse = ", ")))
+  }
+  if (!"species" %in% colnames(specimen_data)) {
+    specimen_data$species <- NA_character_
+  }
+
+  if (anyNA(specimen_data$site) ||
+      any(!nzchar(trimws(as.character(specimen_data$site))))) {
+    stop("Every row of specimen_data needs a site.")
+  }
+  if (anyNA(specimen_data$morphotype) ||
+      any(!nzchar(trimws(as.character(specimen_data$morphotype))))) {
+    stop("Every row of specimen_data needs a morphotype.")
+  }
+
+  specimen_data$age_ma <- suppressWarnings(as.numeric(specimen_data$age_ma))
+  if (any(!is.finite(specimen_data$age_ma)) || any(specimen_data$age_ma < 0)) {
+    stop("age_ma must be a finite, non-negative site age for every row.")
+  }
+  age_spread <- tapply(specimen_data$age_ma, specimen_data$site,
+                       function(x) diff(range(x)))
+  if (any(age_spread > 0)) {
+    warning("age_ma varies within site(s): ",
+            paste(names(age_spread)[age_spread > 0], collapse = ", "),
+            ". Occurrence ages are averaged within site-morphotype.",
+            call. = FALSE)
+  }
+  specimen_data
+}
+
+.pgls_occurrences <- function(specimen_data, site_morphotype, trait_cols,
+                              taxonomy_scenario) {
+  site_morphotype <- as.data.frame(site_morphotype)
+  site_morphotype$site <- as.character(site_morphotype$site)
+  site_morphotype$morphotype <- as.character(site_morphotype$morphotype)
+  taxonomy <- .pgls_morphotype_taxonomy(specimen_data)
+  taxonomy <- taxonomy[match(
+    paste(site_morphotype$site, site_morphotype$morphotype, sep = "\r"),
+    paste(taxonomy$site, taxonomy$morphotype, sep = "\r")
+  ), ]
+  if (anyNA(taxonomy$site)) {
+    stop("Failed to reattach taxonomy to one or more processed morphotypes.")
+  }
+
+  # An occurrence is identified by its binomial where one was assigned, and by
+  # its morphotype otherwise. Collapsing every unnamed morphotype at a site
+  # into a single "species" would silently merge distinct fossils.
+  genus_label     <- .pgls_strip_taxon_markers(taxonomy$genus)
+  species_epithet <- .pgls_strip_quotes(taxonomy$species)
+  genus_label[is.na(genus_label)]         <- ""
+  species_epithet[is.na(species_epithet)] <- ""
+  named_taxon <- gsub("[[:space:]]+", " ",
+                      trimws(paste(genus_label, species_epithet)))
+  site_morphotype$species <- ifelse(
+    nzchar(genus_label) & nzchar(species_epithet),
+    named_taxon,
+    site_morphotype$morphotype
+  )
+  site_morphotype$genus_reported  <- .pgls_normalise_taxon(taxonomy$genus)
+  site_morphotype$family_reported <- .pgls_normalise_taxon(taxonomy$family)
+  site_morphotype$order_reported  <- .pgls_normalise_taxon(taxonomy$order)
+
+  # Combine morphotypes within each species-by-site occurrence.
+  mean_or_na <- function(x) {
+    value <- mean(x, na.rm = TRUE)
+    if (is.nan(value)) NA_real_ else value
+  }
+
+  keys <- site_morphotype[, c("species", "site")]
+  sp_site <- stats::aggregate(
+    site_morphotype[, c("age_ma", trait_cols)],
+    by = keys, FUN = mean_or_na
+  )
+  morphotypes <- stats::aggregate(
+    list(morphotype = site_morphotype$morphotype), by = keys,
+    FUN = function(x) paste(sort(unique(x)), collapse = "|")
+  )
+  reported <- stats::aggregate(
+    site_morphotype[, c("genus_reported", "family_reported", "order_reported")],
+    by = keys, FUN = .pgls_resolve_reported_taxon
+  )
+  sp_site <- merge(sp_site, morphotypes, by = c("species", "site"), sort = FALSE)
+  sp_site <- merge(sp_site, reported, by = c("species", "site"), sort = FALSE)
+
+  sp_site <- .pgls_apply_taxonomy_scenario(sp_site, taxonomy_scenario)
+  sp_site$fossil_name <- make.unique(gsub(
+    "[^[:alnum:]]+", "_", paste(sp_site$species, sp_site$site)
+  ))
+  sp_site
 }
 
 # The rooted scaffold supplies all three covariance blocks. Preserve the
@@ -590,6 +583,21 @@ dilp_pgls <- function(specimen_data,
 }
 
 
+.pgls_warn_placement <- function(placement_log) {
+  unmatched <- placement_log$placed & placement_log$placement_level == "root"
+  if (any(unmatched)) {
+    warning(sum(unmatched), " occurrence(s) matched no calibration taxon ",
+            "below the root and were placed at the root. See $unmatched_taxa.",
+            call. = FALSE)
+  }
+  if (any(!placement_log$placed)) {
+    failed <- placement_log[!placement_log$placed, ]
+    warning("Dropping ", nrow(failed), " occurrence(s) that failed ",
+            "phylogenetic placement: ",
+            paste(failed$fossil_name, collapse = ", "), call. = FALSE)
+  }
+}
+
 # ----------------------------------------------------------------------
 # Internal: report occurrences whose taxonomy matched nothing below the root
 # ----------------------------------------------------------------------
@@ -633,6 +641,16 @@ dilp_pgls <- function(specimen_data,
 # never enter the genus lookup.
 # ----------------------------------------------------------------------
 .pgls_place_fossils <- function(tree, occurrences, name_table) {
+  if (nrow(occurrences) == 0L) {
+    log <- occurrences[, c("fossil_name", "species", "site", "age_ma")]
+    log$placed <- logical()
+    for (field in c("placement_level", "placement_target", "target",
+                    "age_fallback", "error")) {
+      log[[field]] <- character()
+    }
+    return(list(tree = tree, log = log))
+  }
+
   scaffold_tips   <- tree$tip.label
   scaffold_genera <- sub("_.*$", "", scaffold_tips)
   log_rows <- vector("list", nrow(occurrences))

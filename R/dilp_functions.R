@@ -538,15 +538,18 @@ dilp <- function(specimen_data, params = "PeppeGlobal", subsite_cols = NULL) {
   return(list(processed_leaf_data = processed_specimen_data, processed_morphotype_data = dilp_morphotype, processed_site_data = dilp_site, errors = errors, outliers = outliers, results = Results))
 }
 
-# Shared DiLP morphotype and site summaries from dilp_processing() output.
-.dilp_summarize_traits <- function(processed_specimen_data) {
-  morphotype <- processed_specimen_data %>%
-    dplyr::select(-"specimen_number") %>%
+# Average specimens within morphotypes for DiLP and phylogenetic LMA.
+.dilp_morphotype_means <- function(processed_specimen_data) {
+  processed_specimen_data %>%
+    dplyr::select(-dplyr::any_of("specimen_number")) %>%
     dplyr::summarize(
       .by = c("site", "morphotype"),
       dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))
     )
+}
 
+.dilp_summarize_traits <- function(processed_specimen_data) {
+  morphotype <- .dilp_morphotype_means(processed_specimen_data)
   margin <- morphotype$margin
   if (length(unique(stats::na.omit(margin))) > 2) {
     morphotype$margin[margin > 0 & margin < 1] <- 0.5

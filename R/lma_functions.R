@@ -107,27 +107,8 @@
 calc_lma <- function(data, params, resolution = "species") {
   colnames(data) <- colnameClean(data)
 
-  if ("petiole_metric" %in% colnames(data)) {
-    data <- dplyr::filter(data, data$petiole_metric > 0)
-    data$site <- data$site
-    data$morphotype <- data$morphotype
-  } else if ("leaf_area" %in% colnames(data) && "petiole_width" %in% colnames(data)) {
-    data$petiole_metric <- (data$petiole_width^2) / data$leaf_area
-    data <- dplyr::filter(data, data$petiole_metric > 0)
-  } else if ("blade_area" %in% colnames(data) && "petiole_width" %in% colnames(data)) {
-    if ("petiole_area" %in% colnames(data)) {
-
-    } else {
-      data[["petiole_area"]] <- NA
-      warning("data is missing petiole_area and has filled it with NAs", call. = FALSE)
-    }
-    data$petiole_area <- ifelse(data$blade_area > 0 & is.na(data$petiole_area), 0, data$petiole_area)
-    data$leaf_area <- data$blade_area + data$petiole_area
-    data$petiole_metric <- (data$petiole_width^2) / data$leaf_area
-    data <- dplyr::filter(data, data$petiole_metric > 0)
-  } else {
-    stop('Parameters for calculating LMA not present: Requires either "petiole_metric", or "leaf_area" and "petiole_width", or "blade_area", "petiole_area" and "petiole_width".')
-  }
+  data <- .lma_petiole_data(data)
+  data <- dplyr::filter(data, data$petiole_metric > 0)
 
   if (params$stat == "mean") {
     stat_function <- function(x) {
@@ -240,4 +221,24 @@ lma <- function(specimen_data) {
     lowe_site_mean_lma = lowe_site_lma,
     lowe_site_variance_lma = lowe_variance
   ))
+}
+
+# Use the same petiole measurements as the standard LMA workflow.
+.lma_petiole_data <- function(data) {
+  if ("petiole_metric" %in% colnames(data)) return(data)
+
+  if ("leaf_area" %in% colnames(data) && "petiole_width" %in% colnames(data)) {
+    data$petiole_metric <- (data$petiole_width^2) / data$leaf_area
+  } else if ("blade_area" %in% colnames(data) && "petiole_width" %in% colnames(data)) {
+    if (!"petiole_area" %in% colnames(data)) {
+      data[["petiole_area"]] <- NA
+      warning("data is missing petiole_area and has filled it with NAs", call. = FALSE)
+    }
+    data$petiole_area <- ifelse(data$blade_area > 0 & is.na(data$petiole_area), 0, data$petiole_area)
+    data$leaf_area <- data$blade_area + data$petiole_area
+    data$petiole_metric <- (data$petiole_width^2) / data$leaf_area
+  } else {
+    stop('Parameters for calculating LMA not present: Requires either "petiole_metric", or "leaf_area" and "petiole_width", or "blade_area", "petiole_area" and "petiole_width".')
+  }
+  data
 }

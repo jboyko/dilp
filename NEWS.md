@@ -1,3 +1,9 @@
+# dilp 1.4.0.9004
+
+* Added `lma_pgls()` for phylogenetically informed LMA estimates from raw
+  fossil leaves. It reports species-by-site and site estimates alongside
+  missing petiole measurements and placement outcomes.
+
 # dilp 1.4.0.9003
 
 * `dilp()` and `dilp_pgls()` use the same leaf trait processing and aggregation

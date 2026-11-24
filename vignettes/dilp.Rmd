@@ -258,3 +258,29 @@ merge(
 ```
 
 The climate validation refits the methods in ten groups of held-out sites. The site's predictions are compared with observed modern climate.
+
+#### Phylogenetically informed LMA
+
+`lma_pgls()` accepts the petiole width and area columns used by `lma()`,
+with the same taxonomy and site ages as `dilp_pgls()`. Here it uses the raw
+leaves prepared in the example above.
+
+```{r lma_pgls results}
+lma_results <- lma_pgls(fossil_data)
+lma_results$results
+```
+
+The model predicts log10 LMA from log10(PW²/A), where PW is petiole width and
+A is leaf area. Specimens are averaged within morphotypes before morphotypes
+are averaged within species at each site. The site estimate is the geometric
+mean of the occurrence estimates in g/m². Inspect `missing_occurrences` for
+fossils without a usable petiole metric and `missing_sites` for sites with no
+eligible occurrences. Placement follows the formal taxonomy and dated
+occurrence rules used in the submitted LMA analysis.
+
+The package ships the univariate fit on 979 extant species and the LMA
+placement tree in `lma_pgls_calibration.rds`. These come from the frozen Data
+S1 calibration inputs and scripts 00b–02b of the
+[analysis at revision 7f873e8](https://github.com/jboyko/phylo_leaf_physiognomy/tree/7f873e8).
+Script 06 stages the fitted coefficients, lambda, covariance weights, and
+placement tree used by the package.

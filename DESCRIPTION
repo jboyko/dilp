@@ -1,6 +1,6 @@
 Package: dilp
 Title: Reconstruct Paleoclimate and Paleoecology with Leaf Physiognomy
-Version: 1.4.0.9003
+Version: 1.4.0.9004
 Authors@R: c(
     person(given = "Matthew J.", family = "Butrim", email = "mbutrim@uwyo.edu", role = c("aut", "cre", "cph")),
     person(given = "Alexander J.", family = "Lowe", role = "aut"),

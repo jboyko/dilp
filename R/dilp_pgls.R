@@ -41,11 +41,12 @@
 #' fossil occurrence's prediction toward the climate values of its closest
 #' extant relatives on the tree.
 #'
-#' Leaf-level input is taken all the way through: specimens are averaged to
-#' morphotypes, morphotypes to species-by-site occurrences, missing predictors
-#' are imputed with the bagged-tree imputers fitted on the calibration data,
-#' and each occurrence is grafted onto the scaffold phylogeny at its site's
-#' age. No pre-processing or imputation is required of the caller.
+#' Start with the same leaf-level measurements used by [dilp()]. Both methods
+#' share the leaf trait calculations and morphotype and site summaries. For
+#' phylogenetic prediction, morphotypes are combined into species-by-site
+#' occurrences, missing predictors are imputed with the fitted calibration
+#' imputers, and each occurrence is grafted at its site's age. Use [dilp()]
+#' on the same specimens to review measurement errors and outliers.
 #'
 #' @param specimen_data A data frame of specimen-level (leaf-level) leaf
 #'   physiognomic data. Must include all columns required by
@@ -57,6 +58,7 @@
 #'   An optional `species` column holds the species epithet. Occurrences are
 #'   identified by `genus` plus `species` where both are given, and by
 #'   `morphotype` otherwise, so unnamed morphotypes stay distinct.
+#'   Site and morphotype labels are used as provided, as in [dilp()].
 #'
 #'   Placement proceeds genus -> family -> order -> root. Occurrences that
 #'   reach only the root, and any that fail placement outright, are reported in
@@ -157,12 +159,12 @@ dilp_pgls <- function(specimen_data,
     specimen_data$species <- NA_character_
   }
 
-  specimen_data$site       <- trimws(as.character(specimen_data$site))
-  specimen_data$morphotype <- trimws(as.character(specimen_data$morphotype))
-  if (anyNA(specimen_data$site) || any(!nzchar(specimen_data$site))) {
+  if (anyNA(specimen_data$site) ||
+      any(!nzchar(trimws(as.character(specimen_data$site))))) {
     stop("Every row of specimen_data needs a site.")
   }
-  if (anyNA(specimen_data$morphotype) || any(!nzchar(specimen_data$morphotype))) {
+  if (anyNA(specimen_data$morphotype) ||
+      any(!nzchar(trimws(as.character(specimen_data$morphotype))))) {
     stop("Every row of specimen_data needs a morphotype.")
   }
 
@@ -180,42 +182,20 @@ dilp_pgls <- function(specimen_data,
   }
 
   # ------------------------------------------------------------------
-  # 2. Process leaf traits
+  # 2. Process leaf traits and summarize them as in standard DiLP
   # ------------------------------------------------------------------
   processed <- dilp_processing(specimen_data)
-
-  # dilp_processing() drops no columns, so taxonomy survives
+  traits <- .dilp_summarize_traits(processed)
 
   # ------------------------------------------------------------------
-  # 3. Average specimens to morphotypes exactly as dilp() does, so the
-  #    mixed-margin rule and tooth conventions match the calibration data.
+  # 3. Fill structural tooth zeros for the phylogenetic calibration
   # ------------------------------------------------------------------
-  site_morphotype <- processed %>%
-    dplyr::select(-"specimen_number") %>%
-    dplyr::summarize(
-      .by = c("site", "morphotype"),
-      dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))
-    )
-
-  # Mixed-margin morphotypes get margin = 0.5
-  if (length(unique(stats::na.omit(site_morphotype$margin))) > 2) {
-    site_morphotype$margin[site_morphotype$margin > 0 & site_morphotype$margin < 1] <- 0.5
-  }
-
-  processed_site_data <- site_morphotype %>%
-    dplyr::group_by(.data$site) %>%
-    dplyr::select(-"morphotype") %>%
-    dplyr::summarize(dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))) %>%
-    dplyr::mutate(
-      margin         = .data$margin * 100,
-      tc_ip          = ifelse(.data$margin == 100, 0,  .data$tc_ip),
-      perimeter_ratio = ifelse(.data$margin == 100, 1, .data$perimeter_ratio)
-    )
-
   # Averaging an all-untoothed morphotype gives NaN for every tooth trait.
   # Those are biologically real zeros, not missing data, and must be set
   # before imputation so the imputer never invents a tooth measurement.
-  site_morphotype <- as.data.frame(site_morphotype)
+  site_morphotype <- as.data.frame(traits$morphotype)
+  site_morphotype$site <- as.character(site_morphotype$site)
+  site_morphotype$morphotype <- as.character(site_morphotype$morphotype)
   untoothed <- !is.na(site_morphotype$margin) & site_morphotype$margin == 1
   for (col in .pgls_tooth_zero_cols) {
     site_morphotype[[col]][untoothed & !is.finite(site_morphotype[[col]])] <- 0
@@ -421,7 +401,7 @@ dilp_pgls <- function(specimen_data,
     unmatched_taxa      = unmatched_taxa,
     imputation_summary  = imputation_summary,
     processed_leaf_data = processed,
-    processed_site_data = as.data.frame(processed_site_data)
+    processed_site_data = as.data.frame(traits$site)
   )
 }
 

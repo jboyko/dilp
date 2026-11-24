@@ -205,7 +205,7 @@ Phylogenetic placement proceeds genus → family → order → root, with a warn
 
 ##### Example workflow
 
-This example adds illustrative taxonomy and site ages to the raw `McAbeeExample` leaf data. Supply the taxonomy and geological ages for your own sites. The function computes and imputes traits internally.
+Start with the same raw measurements, site labels, and morphotype labels you would pass to `dilp()`. This example adds illustrative taxonomy and ages to `McAbeeExample`. The phylogenetic workflow uses the standard DiLP trait calculations and averages, then prepares and imputes traits for each species-by-site occurrence.
 
 ```{r dilp_pgls workflow}
 fossil_data <- McAbeeExample
@@ -243,18 +243,17 @@ pgls_results$placement_log
 
 ##### Comparing DiLP and PIP estimates
 
-Both methods can be run on the same dataset and their estimates compared directly.
+Run standard DiLP on the same raw data to review potential measurement errors and outliers and compare the climate estimates.
 
 ```{r compare dilp and pgls, eval = FALSE}
 dilp_r  <- dilp(fossil_data)
-pgls_r  <- dilp_pgls(fossil_data)
+dilp_r$errors
+dilp_r$outliers
 
-data.frame(
-  Site    = dilp_r$results$site,
-  MAT_DiLP = dilp_r$results$MAT.MLR,
-  MAT_PIP  = pgls_r$results$MAT.PIP,
-  MAP_DiLP = dilp_r$results$MAP.MLR,
-  MAP_PIP  = pgls_r$results$MAP.PIP
+merge(
+  dilp_r$results[c("site", "MAT.MLR", "MAP.MLR")],
+  pgls_results$results[c("site", "MAT.PIP", "MAP.PIP")],
+  by = "site", all = TRUE
 )
 ```
 

@@ -1,3 +1,9 @@
+# dilp 1.4.0.9003
+
+* `dilp()` and `dilp_pgls()` use the same leaf trait processing and aggregation
+  code. Both use the supplied site and morphotype labels as grouping keys.
+* Margin warnings identify scores outside the valid range.
+
 # dilp 1.4.0.9002
 
 * `dilp_pgls()` returns nominal 95% site prediction intervals for MAT and MAP.

@@ -22,6 +22,7 @@ placement, in that order of preference
 An optional \code{species} column holds the species epithet. Occurrences are
 identified by \code{genus} plus \code{species} where both are given, and by
 \code{morphotype} otherwise, so unnamed morphotypes stay distinct.
+Site and morphotype labels are used as provided, as in \code{\link[=dilp]{dilp()}}.
 
 Placement proceeds genus -> family -> order -> root. Occurrences that
 reach only the root, and any that fail placement outright, are reported in
@@ -78,11 +79,12 @@ prediction time adds a phylogenetic covariance correction that pulls each
 fossil occurrence's prediction toward the climate values of its closest
 extant relatives on the tree.
 
-Leaf-level input is taken all the way through: specimens are averaged to
-morphotypes, morphotypes to species-by-site occurrences, missing predictors
-are imputed with the bagged-tree imputers fitted on the calibration data,
-and each occurrence is grafted onto the scaffold phylogeny at its site's
-age. No pre-processing or imputation is required of the caller.
+Start with the same leaf-level measurements used by \code{\link[=dilp]{dilp()}}. Both methods
+share the leaf trait calculations and morphotype and site summaries. For
+phylogenetic prediction, morphotypes are combined into species-by-site
+occurrences, missing predictors are imputed with the fitted calibration
+imputers, and each occurrence is grafted at its site's age. Use \code{\link[=dilp]{dilp()}}
+on the same specimens to review measurement errors and outliers.
 }
 \examples{
 \dontrun{

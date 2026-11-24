@@ -42,6 +42,25 @@ test_that("results has one row per site with correct columns", {
                     results$MAP.PIP < results$MAP.PIP.upper_95))
 })
 
+test_that("phylogenetic and standard DiLP use the same raw leaf preprocessing", {
+  d <- make_pgls_data()
+  rows <- which(d$Site == "McAbee H1" & d$Morphotype == "M1")
+  d$Margin[rows[1]] <- 1
+  d$Morphotype[rows[2]] <- "M1 "
+  d$Site[rows[3]] <- "McAbee H1 "
+
+  standard <- suppressWarnings(dilp(d))
+  expect_warning(phylogenetic <- dilp_pgls(d), NA)
+
+  mixed <- standard$processed_morphotype_data
+  expect_equal(mixed$margin[mixed$site == "McAbee H1" & mixed$morphotype == "M1"],
+               0.5)
+  expect_true("McAbee H1 " %in% standard$processed_site_data$site)
+  expect_identical(phylogenetic$processed_leaf_data, standard$processed_leaf_data)
+  expect_identical(phylogenetic$processed_site_data,
+                   as.data.frame(standard$processed_site_data))
+})
+
 test_that("species_predictions has one row per species-site pair", {
   result <- dilp_pgls(make_pgls_data())
   sp_pred <- result$species_predictions

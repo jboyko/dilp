@@ -481,35 +481,9 @@ dilp <- function(specimen_data, params = "PeppeGlobal", subsite_cols = NULL) {
     params <- grab_regression(params, "dilp")
   }
 
-  ####### Morphotype average by site
-  dilp_morphotype <- processed_specimen_data %>%
-    dplyr::select(-"specimen_number") %>%
-    dplyr::summarize(.by = c(.data$site, .data$morphotype), dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE)))
-
-  ##### Morphotypes that have variable leaf margin states require a margin state of 0.5
-
-  # is just 1 and 0 listed? If so, the following finds margin state values between 0 and 1 and replaces them with 0.5
-  if (length(unique(stats::na.omit(dilp_morphotype$margin))) > 2) {
-    dilp_morphotype$margin[dilp_morphotype$margin > 0 & dilp_morphotype$margin < 1] <- 0.5
-    if (length(unique(dilp_morphotype$margin)) > 2) {
-      warning("Margin states outside the bounds of [0 - 1] present. Non 0 and 1 values converted to 0.5")
-    }
-  }
-
-  ####### Site average
-  dilp_site <- dilp_morphotype %>%
-    dplyr::group_by(.data$site) %>%
-    dplyr::select(-"morphotype") %>%
-    dplyr::summarize(dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE)))
-
-  ### Convert site margin from proportion to percentage
-  dilp_site$margin <- dilp_site$margin * 100
-
-  ### Conditionally set site tc_ip to 0 and perimeter_ratio to 1 if all morphotypes are untoothed
-  dilp_site$tc_ip <- ifelse(dilp_site$margin == 100, 0, dilp_site$tc_ip)
-  dilp_site$perimeter_ratio <- ifelse(dilp_site$margin == 100, 1, dilp_site$perimeter_ratio)
-  # dilp_site$ln_tc_ip <- ifelse(dilp_site$margin == 100, -20.7, dilp_site$ln_tc_ip)
-  # dilp_site$ln_pr <- ifelse(dilp_site$margin == 100, 0, dilp_site$ln_pr)
+  traits <- .dilp_summarize_traits(processed_specimen_data)
+  dilp_morphotype <- traits$morphotype
+  dilp_site <- traits$site
 
   ## A loop is constructed to handle spreadsheets that contain either multiple sites or a single site. For the latter, the loop will run only once.
   sites <- c(unique(dilp_site$site))
@@ -562,4 +536,38 @@ dilp <- function(specimen_data, params = "PeppeGlobal", subsite_cols = NULL) {
   }
 
   return(list(processed_leaf_data = processed_specimen_data, processed_morphotype_data = dilp_morphotype, processed_site_data = dilp_site, errors = errors, outliers = outliers, results = Results))
+}
+
+# Average specimens within morphotypes for DiLP and phylogenetic LMA.
+.dilp_morphotype_means <- function(processed_specimen_data) {
+  processed_specimen_data %>%
+    dplyr::select(-dplyr::any_of("specimen_number")) %>%
+    dplyr::summarize(
+      .by = c("site", "morphotype"),
+      dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))
+    )
+}
+
+.dilp_summarize_traits <- function(processed_specimen_data) {
+  morphotype <- .dilp_morphotype_means(processed_specimen_data)
+  margin <- morphotype$margin
+  if (length(unique(stats::na.omit(margin))) > 2) {
+    morphotype$margin[margin > 0 & margin < 1] <- 0.5
+  }
+  if (any(margin < 0 | margin > 1, na.rm = TRUE)) {
+    warning("Morphotype margin scores outside [0, 1] are present.", call. = FALSE)
+  }
+
+  # Average morphotypes equally. The DiLP site equations use percent margin.
+  site <- morphotype %>%
+    dplyr::group_by(.data$site) %>%
+    dplyr::select(-"morphotype") %>%
+    dplyr::summarize(
+      dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))
+    )
+  site$margin <- site$margin * 100
+  site$tc_ip <- ifelse(site$margin == 100, 0, site$tc_ip)
+  site$perimeter_ratio <- ifelse(site$margin == 100, 1, site$perimeter_ratio)
+
+  list(morphotype = morphotype, site = site)
 }

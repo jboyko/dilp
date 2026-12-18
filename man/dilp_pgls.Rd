@@ -22,17 +22,16 @@ placement, in that order of preference
 An optional \code{species} column holds the species epithet. Occurrences are
 identified by \code{genus} plus \code{species} where both are given, and by
 \code{morphotype} otherwise, so unnamed morphotypes stay distinct.
+Site and morphotype labels are used as provided, as in \code{\link[=dilp]{dilp()}}.
 
 Placement proceeds genus -> family -> order -> root. Occurrences that
 reach only the root, and any that fail placement outright, are reported in
 \verb{$unmatched_taxa}.}
 
-\item{taxonomy_scenario}{How to treat informal taxonomic names, which Dana
-Royer's datasets mark with quotation marks (for example \code{"Cornophyllum"}).
-\code{"formal_only"} (the default) censors every quoted rank, so an informal
-name is never used as phylogenetic evidence. \code{"include_informal"} strips
-the quotation marks and uses the reported name as a provisional placement
-hypothesis; it is a sensitivity analysis, not a second best estimate.}
+\item{taxonomy_scenario}{How to treat uncertain taxonomic ranks marked by
+quotation marks or trailing question marks. \code{"formal_only"} (the default)
+skips marked ranks during placement. \code{"include_informal"} removes the
+markers and tries the reported names provisionally for sensitivity analysis.}
 }
 \value{
 A list with seven elements:
@@ -41,9 +40,13 @@ A list with seven elements:
 \code{site}, \code{MAT.PIP} (degrees C), \code{MAP.PIP} (cm), \code{n_species}, \code{MAT.PIP.error}
 (+/- degrees C), \code{MAP.PIP.error.plus}, and \code{MAP.PIP.error.minus} (cm). MAP is a
 geometric site mean, averaged on the log scale and back-transformed.
-Uncertainty columns are RMSE-based, from 10-fold site-grouped
-cross-validation in Boyko et al. (in prep), and do not reflect
-phylogenetic placement uncertainty.
+\code{MAT.PIP.lower_95}, \code{MAT.PIP.upper_95}, \code{MAP.PIP.lower_95}, and
+\code{MAP.PIP.upper_95} give nominal 95\% site prediction intervals in response
+units. They combine the joint prediction-error covariance of the
+occurrences with a shared site discrepancy estimated from held-out site
+errors. They condition on fitted model parameters, placements, site ages,
+and imputed traits. The \verb{*.error*} columns retain the cross-validation RMSE
+summaries supplied in earlier versions.
 \item \code{species_predictions} - a data frame of per-occurrence estimates with
 columns \code{fossil_name}, \code{site}, \code{species}, \code{morphotype}, \code{age_ma},
 \code{MAT.PIP}, and \code{MAP.PIP}.
@@ -71,25 +74,27 @@ close extant calibration species, improving estimates particularly when few
 specimens are available per site.
 
 The method fits a Phylogenetic Generalised Least Squares (PGLS) model on a
-large extant training dataset (Royer et al., n = 1847 species), then at
+large extant training dataset, then at
 prediction time adds a phylogenetic covariance correction that pulls each
 fossil occurrence's prediction toward the climate values of its closest
 extant relatives on the tree.
 
-Leaf-level input is taken all the way through: specimens are averaged to
-morphotypes, morphotypes to species-by-site occurrences, missing predictors
-are imputed with the bagged-tree imputers fitted on the calibration data,
-and each occurrence is grafted onto the scaffold phylogeny at its site's
-age. No pre-processing or imputation is required of the caller.
+Start with the same leaf-level measurements used by \code{\link[=dilp]{dilp()}}. Both methods
+share the leaf trait calculations and morphotype and site summaries. For
+phylogenetic prediction, morphotypes are combined into species-by-site
+occurrences, missing predictors are imputed with the fitted calibration
+imputers, and each occurrence is grafted at its site's age. Use \code{\link[=dilp]{dilp()}}
+on the same specimens to review measurement errors and outliers.
 }
 \examples{
 \dontrun{
-# Add required taxonomy and age columns to McAbeeExample
+# Illustrative taxonomy and caller-supplied site ages on raw leaf data
 fossil_data <- McAbeeExample
 fossil_data$genus  <- "Betula"
 fossil_data$family <- "Betulaceae"
 fossil_data$order  <- "Fagales"
-fossil_data$age_ma <- 52.0
+site_ages <- c("McAbee H1" = 52.0, "McAbee H2" = 52.0)
+fossil_data$age_ma <- unname(site_ages[fossil_data$Site])
 
 results <- dilp_pgls(fossil_data)
 results$results

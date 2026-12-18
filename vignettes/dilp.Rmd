@@ -183,7 +183,7 @@ This approach is particularly useful when:
 - The fossil flora is phylogenetically close to well-sampled extant groups
 - You want a cross-validated alternative to the standard DiLP regressions
 
-The underlying model is a Phylogenetic Generalised Least Squares (PGLS) regression trained on 1,847 extant species (Royer et al.), with the full prediction formula:
+The underlying model is a Phylogenetic Generalised Least Squares (PGLS) regression trained on extant species, with the prediction formula:
 
 > ŷ = **X**β + **t**(V_cross) **K**ε
 
@@ -191,56 +191,39 @@ where V_cross is the phylogenetic covariance between fossil and extant training 
 
 ##### Required columns
 
-`dilp_pgls()` requires all the standard DiLP specimen columns (same as `dilp()`), plus four taxonomy columns and a fossil age:
+`dilp_pgls()` requires the standard DiLP specimen columns (same as `dilp()`) plus the following:
 
 | Column | Description |
 |---|---|
-| `species` | Binomial species name (e.g. `"Betula_papyrifera"`) |
+| `species` | Optional species epithet (e.g. `"papyrifera"`). Unnamed occurrences use their morphotype label. |
 | `genus` | Genus for phylogenetic placement fallback |
 | `family` | Family for phylogenetic placement fallback |
 | `order` | Order for phylogenetic placement fallback |
 | `age_ma` | Fossil age in millions of years |
 
-Phylogenetic placement proceeds genus → family → order → root, with a warning issued for any species that cannot be placed more precisely than the root.
+Phylogenetic placement proceeds genus → family → order → root, with a warning issued for any species that cannot be placed more precisely than the root. Quotation marks and trailing question marks flag uncertain ranks. The default `"formal_only"` skips marked ranks. Use `taxonomy_scenario = "include_informal"` to try those names provisionally.
 
 ##### Example workflow
 
-Here we add taxonomy to the `McAbeeExample` dataset and run `dilp_pgls()`. In practice, these columns would already be present in your data.
+Start with the same raw measurements, site labels, and morphotype labels you would pass to `dilp()`. This example adds illustrative taxonomy and ages to `McAbeeExample`. The phylogenetic workflow uses the standard DiLP trait calculations and averages, then prepares and imputes traits for each species-by-site occurrence.
 
-```{r dilp_pgls workflow, eval = FALSE}
-# Add taxonomy columns to McAbeeExample
-# In practice these would already be in your dataset
-set.seed(42)
+```{r dilp_pgls workflow}
 fossil_data <- McAbeeExample
-n <- nrow(fossil_data)
-fossil_data$species <- paste0("Betula_sp", sample(1:5, n, replace = TRUE))
 fossil_data$genus   <- "Betula"
 fossil_data$family  <- "Betulaceae"
 fossil_data$order   <- "Fagales"
-fossil_data$age_ma  <- 52.0  # Early Eocene
-
+site_ages <- c("McAbee H1" = 52.0, "McAbee H2" = 52.0)
+fossil_data$age_ma <- unname(site_ages[fossil_data$Site])
 pgls_results <- dilp_pgls(fossil_data)
 ```
 
-```{r dilp_pgls hidden run, include = FALSE}
-set.seed(42)
-fossil_data <- McAbeeExample
-n <- nrow(fossil_data)
-fossil_data$species <- paste0("Betula_sp", sample(1:5, n, replace = TRUE))
-fossil_data$genus   <- "Betula"
-fossil_data$family  <- "Betulaceae"
-fossil_data$order   <- "Fagales"
-fossil_data$age_ma  <- 52.0
-pgls_results <- dilp_pgls(fossil_data)
-```
-
-The return value is a list with four elements:
+The return value contains the estimates and processing diagnostics.
 
 ```{r pgls result elements}
 print(paste0("pgls_results$", names(pgls_results)))
 ```
 
-Site-level MAT and MAP estimates are in `results`. `n_species` records how many species contributed to each site average.
+Site-level MAT (°C) and MAP (cm) estimates are in `results`. `n_species` counts contributing occurrences. The `lower_95` and `upper_95` columns give nominal 95% prediction intervals combining joint occurrence uncertainty and shared site discrepancy. The intervals condition on fitted parameters, placements, site ages, and imputed traits.
 
 ```{r pgls site results}
 pgls_results$results
@@ -252,7 +235,7 @@ Per-species predictions are available in `species_predictions`, which shows the 
 pgls_results$species_predictions
 ```
 
-The `placement_log` records exactly how each fossil species was grafted onto the scaffold phylogeny — useful for understanding how much phylogenetic information was available for each taxon.
+The `placement_log` records how each fossil occurrence was grafted onto the scaffold. Check `unmatched_taxa` for failed placements and occurrences placed at the root.
 
 ```{r pgls placement log}
 pgls_results$placement_log
@@ -260,19 +243,44 @@ pgls_results$placement_log
 
 ##### Comparing DiLP and PIP estimates
 
-Both methods can be run on the same dataset and their estimates compared directly.
+Run standard DiLP on the same raw data to review potential measurement errors and outliers and compare the climate estimates.
 
 ```{r compare dilp and pgls, eval = FALSE}
 dilp_r  <- dilp(fossil_data)
-pgls_r  <- dilp_pgls(fossil_data)
+dilp_r$errors
+dilp_r$outliers
 
-data.frame(
-  Site    = dilp_r$results$site,
-  MAT_DiLP = dilp_r$results$MAT.MLR,
-  MAT_PIP  = pgls_r$results$MAT.PIP,
-  MAP_DiLP = dilp_r$results$MAP.MLR,
-  MAP_PIP  = pgls_r$results$MAP.PIP
+merge(
+  dilp_r$results[c("site", "MAT.MLR", "MAP.MLR")],
+  pgls_results$results[c("site", "MAT.PIP", "MAP.PIP")],
+  by = "site", all = TRUE
 )
 ```
 
-In 10-fold leave-one-site-out cross-validation across 92 modern sites, PIP achieved an RMSE of 3.64 °C for MAT (versus 4.0 °C for standard DiLP MLR), making it the preferred method when taxonomy is available.
+The climate validation refits the methods in ten groups of held-out sites. The site's predictions are compared with observed modern climate.
+
+#### Phylogenetically informed LMA
+
+`lma_pgls()` accepts the petiole width and area columns used by `lma()`,
+with the same taxonomy and site ages as `dilp_pgls()`. Here it uses the raw
+leaves prepared in the example above.
+
+```{r lma_pgls results}
+lma_results <- lma_pgls(fossil_data)
+lma_results$results
+```
+
+The model predicts log10 LMA from log10(PW²/A), where PW is petiole width and
+A is leaf area. Specimens are averaged within morphotypes before morphotypes
+are averaged within species at each site. The site estimate is the geometric
+mean of the occurrence estimates in g/m². Inspect `missing_occurrences` for
+fossils without a usable petiole metric and `missing_sites` for sites with no
+eligible occurrences. Placement follows the formal taxonomy and dated
+occurrence rules used in the submitted LMA analysis.
+
+The package ships the univariate fit on 979 extant species and the LMA
+placement tree in `lma_pgls_calibration.rds`. These come from the frozen Data
+S1 calibration inputs and scripts 00b–02b of the
+[analysis at revision 7f873e8](https://github.com/jboyko/phylo_leaf_physiognomy/tree/7f873e8).
+Script 06 stages the fitted coefficients, lambda, covariance weights, and
+placement tree used by the package.

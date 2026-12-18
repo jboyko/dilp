@@ -1,3 +1,23 @@
+# dilp 1.4.0.9004
+
+* Added `lma_pgls()` for phylogenetically informed LMA estimates from raw
+  fossil leaves. It reports species-by-site and site estimates alongside
+  missing petiole measurements and placement outcomes.
+
+# dilp 1.4.0.9003
+
+* `dilp()` and `dilp_pgls()` use the same leaf trait processing and aggregation
+  code. Both use the supplied site and morphotype labels as grouping keys.
+* Margin warnings identify scores outside the valid range.
+
+# dilp 1.4.0.9002
+
+* `dilp_pgls()` returns nominal 95% site prediction intervals for MAT and MAP.
+  The intervals combine the joint prediction-error covariance of the fossil
+  occurrences with shared site discrepancy estimated in extant validation.
+* Trailing question marks now flag uncertain taxonomic ranks in both
+  taxonomy scenarios, alongside quotation marks.
+
 # dilp 1.4.0.9001
 * `dilp_pgls()` now takes raw leaf-level data all the way through, so no
   pre-processing is required of the caller. Specimens are averaged to

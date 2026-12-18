@@ -36,16 +36,17 @@
 #' specimens are available per site.
 #'
 #' The method fits a Phylogenetic Generalised Least Squares (PGLS) model on a
-#' large extant training dataset (Royer et al., n = 1847 species), then at
+#' large extant training dataset, then at
 #' prediction time adds a phylogenetic covariance correction that pulls each
 #' fossil occurrence's prediction toward the climate values of its closest
 #' extant relatives on the tree.
 #'
-#' Leaf-level input is taken all the way through: specimens are averaged to
-#' morphotypes, morphotypes to species-by-site occurrences, missing predictors
-#' are imputed with the bagged-tree imputers fitted on the calibration data,
-#' and each occurrence is grafted onto the scaffold phylogeny at its site's
-#' age. No pre-processing or imputation is required of the caller.
+#' Start with the same leaf-level measurements used by [dilp()]. Both methods
+#' share the leaf trait calculations and morphotype and site summaries. For
+#' phylogenetic prediction, morphotypes are combined into species-by-site
+#' occurrences, missing predictors are imputed with the fitted calibration
+#' imputers, and each occurrence is grafted at its site's age. Use [dilp()]
+#' on the same specimens to review measurement errors and outliers.
 #'
 #' @param specimen_data A data frame of specimen-level (leaf-level) leaf
 #'   physiognomic data. Must include all columns required by
@@ -57,26 +58,29 @@
 #'   An optional `species` column holds the species epithet. Occurrences are
 #'   identified by `genus` plus `species` where both are given, and by
 #'   `morphotype` otherwise, so unnamed morphotypes stay distinct.
+#'   Site and morphotype labels are used as provided, as in [dilp()].
 #'
 #'   Placement proceeds genus -> family -> order -> root. Occurrences that
 #'   reach only the root, and any that fail placement outright, are reported in
 #'   `$unmatched_taxa`.
 #'
-#' @param taxonomy_scenario How to treat informal taxonomic names, which Dana
-#'   Royer's datasets mark with quotation marks (for example `"Cornophyllum"`).
-#'   `"formal_only"` (the default) censors every quoted rank, so an informal
-#'   name is never used as phylogenetic evidence. `"include_informal"` strips
-#'   the quotation marks and uses the reported name as a provisional placement
-#'   hypothesis; it is a sensitivity analysis, not a second best estimate.
+#' @param taxonomy_scenario How to treat uncertain taxonomic ranks marked by
+#'   quotation marks or trailing question marks. `"formal_only"` (the default)
+#'   skips marked ranks during placement. `"include_informal"` removes the
+#'   markers and tries the reported names provisionally for sensitivity analysis.
 #'
 #' @return A list with seven elements:
 #' * `results` - a data frame of site-level MAT and MAP estimates with columns
 #'   `site`, `MAT.PIP` (degrees C), `MAP.PIP` (cm), `n_species`, `MAT.PIP.error`
 #'   (+/- degrees C), `MAP.PIP.error.plus`, and `MAP.PIP.error.minus` (cm). MAP is a
 #'   geometric site mean, averaged on the log scale and back-transformed.
-#'   Uncertainty columns are RMSE-based, from 10-fold site-grouped
-#'   cross-validation in Boyko et al. (in prep), and do not reflect
-#'   phylogenetic placement uncertainty.
+#'   `MAT.PIP.lower_95`, `MAT.PIP.upper_95`, `MAP.PIP.lower_95`, and
+#'   `MAP.PIP.upper_95` give nominal 95% site prediction intervals in response
+#'   units. They combine the joint prediction-error covariance of the
+#'   occurrences with a shared site discrepancy estimated from held-out site
+#'   errors. They condition on fitted model parameters, placements, site ages,
+#'   and imputed traits. The `*.error*` columns retain the cross-validation RMSE
+#'   summaries supplied in earlier versions.
 #' * `species_predictions` - a data frame of per-occurrence estimates with
 #'   columns `fossil_name`, `site`, `species`, `morphotype`, `age_ma`,
 #'   `MAT.PIP`, and `MAP.PIP`.
@@ -115,12 +119,13 @@
 #'
 #' @examples
 #' \dontrun{
-#' # Add required taxonomy and age columns to McAbeeExample
+#' # Illustrative taxonomy and caller-supplied site ages on raw leaf data
 #' fossil_data <- McAbeeExample
 #' fossil_data$genus  <- "Betula"
 #' fossil_data$family <- "Betulaceae"
 #' fossil_data$order  <- "Fagales"
-#' fossil_data$age_ma <- 52.0
+#' site_ages <- c("McAbee H1" = 52.0, "McAbee H2" = 52.0)
+#' fossil_data$age_ma <- unname(site_ages[fossil_data$Site])
 #'
 #' results <- dilp_pgls(fossil_data)
 #' results$results
@@ -139,80 +144,21 @@ dilp_pgls <- function(specimen_data,
 
   taxonomy_scenario <- match.arg(taxonomy_scenario)
 
-  # ------------------------------------------------------------------
-  # 1. Standardise column names and check what the caller supplied
-  # ------------------------------------------------------------------
-  colnames(specimen_data) <- colnameClean(specimen_data)
-
-  required_cols <- c("site", "morphotype", "genus", "family", "order", "age_ma")
-  missing_cols  <- required_cols[!required_cols %in% colnames(specimen_data)]
-  if (length(missing_cols) > 0) {
-    stop(paste("specimen_data is missing required columns:",
-               paste(missing_cols, collapse = ", ")))
-  }
-  if (!"species" %in% colnames(specimen_data)) {
-    specimen_data$species <- NA_character_
-  }
-
-  specimen_data$site       <- trimws(as.character(specimen_data$site))
-  specimen_data$morphotype <- trimws(as.character(specimen_data$morphotype))
-  if (anyNA(specimen_data$site) || any(!nzchar(specimen_data$site))) {
-    stop("Every row of specimen_data needs a site.")
-  }
-  if (anyNA(specimen_data$morphotype) || any(!nzchar(specimen_data$morphotype))) {
-    stop("Every row of specimen_data needs a morphotype.")
-  }
-
-  specimen_data$age_ma <- suppressWarnings(as.numeric(specimen_data$age_ma))
-  if (any(!is.finite(specimen_data$age_ma)) || any(specimen_data$age_ma < 0)) {
-    stop("age_ma must be a finite, non-negative site age for every row.")
-  }
-  age_spread <- tapply(specimen_data$age_ma, specimen_data$site,
-                       function(x) diff(range(x)))
-  if (any(age_spread > 0)) {
-    warning("age_ma varies within site(s): ",
-            paste(names(age_spread)[age_spread > 0], collapse = ", "),
-            ". Occurrence ages are averaged within site-morphotype.",
-            call. = FALSE)
-  }
+  specimen_data <- .pgls_validate_specimens(specimen_data)
 
   # ------------------------------------------------------------------
-  # 2. Process leaf traits
+  # 2. Process leaf traits and summarize them as in standard DiLP
   # ------------------------------------------------------------------
   processed <- dilp_processing(specimen_data)
-
-  # dilp_processing() drops no columns, so taxonomy survives
+  traits <- .dilp_summarize_traits(processed)
 
   # ------------------------------------------------------------------
-  # 3. Average specimens to morphotypes exactly as dilp() does, so the
-  #    mixed-margin rule and tooth conventions match the calibration data.
+  # 3. Fill structural tooth zeros for the phylogenetic calibration
   # ------------------------------------------------------------------
-  site_morphotype <- processed %>%
-    dplyr::select(-"specimen_number") %>%
-    dplyr::summarize(
-      .by = c("site", "morphotype"),
-      dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))
-    )
-
-  # Mixed-margin morphotypes get margin = 0.5
-  if (length(unique(stats::na.omit(site_morphotype$margin))) > 2) {
-    site_morphotype$margin[site_morphotype$margin > 0 & site_morphotype$margin < 1] <- 0.5
-  }
-
-  processed_site_data <- site_morphotype %>%
-    dplyr::group_by(.data$site) %>%
-    dplyr::select(-"morphotype") %>%
-    dplyr::summarize(dplyr::across(dplyr::where(~ !is.character(.)), \(x) mean(x, na.rm = TRUE))) %>%
-    dplyr::mutate(
-      margin         = .data$margin * 100,
-      tc_ip          = ifelse(.data$margin == 100, 0,  .data$tc_ip),
-      perimeter_ratio = ifelse(.data$margin == 100, 1, .data$perimeter_ratio)
-    )
-
   # Averaging an all-untoothed morphotype gives NaN for every tooth trait.
   # Those are biologically real zeros, not missing data, and must be set
   # before imputation so the imputer never invents a tooth measurement.
-  site_morphotype <- as.data.frame(site_morphotype)
+  site_morphotype <- as.data.frame(traits$morphotype)
   untoothed <- !is.na(site_morphotype$margin) & site_morphotype$margin == 1
   for (col in .pgls_tooth_zero_cols) {
     site_morphotype[[col]][untoothed & !is.finite(site_morphotype[[col]])] <- 0
@@ -221,65 +167,8 @@ dilp_pgls <- function(specimen_data,
     untoothed & !is.finite(site_morphotype$perimeter_ratio)
   ] <- 1
 
-  # ------------------------------------------------------------------
-  # 4. Attach the taxonomy reported for each site-morphotype
-  # ------------------------------------------------------------------
-  taxonomy <- .pgls_morphotype_taxonomy(specimen_data)
-  taxonomy <- taxonomy[match(
-    paste(site_morphotype$site, site_morphotype$morphotype, sep = "\r"),
-    paste(taxonomy$site, taxonomy$morphotype, sep = "\r")
-  ), ]
-  if (anyNA(taxonomy$site)) {
-    stop("Failed to reattach taxonomy to one or more processed morphotypes.")
-  }
-
-  # An occurrence is identified by its binomial where one was assigned, and by
-  # its morphotype otherwise. Collapsing every unnamed morphotype at a site
-  # into a single "species" would silently merge distinct fossils.
-  genus_label     <- .pgls_strip_quotes(taxonomy$genus)
-  species_epithet <- .pgls_strip_quotes(taxonomy$species)
-  genus_label[is.na(genus_label)]         <- ""
-  species_epithet[is.na(species_epithet)] <- ""
-  named_taxon <- gsub("[[:space:]]+", " ",
-                      trimws(paste(genus_label, species_epithet)))
-  site_morphotype$species <- ifelse(
-    nzchar(genus_label) & nzchar(species_epithet),
-    named_taxon,
-    site_morphotype$morphotype
-  )
-  site_morphotype$genus_reported  <- .pgls_normalise_taxon(taxonomy$genus)
-  site_morphotype$family_reported <- .pgls_normalise_taxon(taxonomy$family)
-  site_morphotype$order_reported  <- .pgls_normalise_taxon(taxonomy$order)
-
-  # ------------------------------------------------------------------
-  # 5. Aggregate morphotypes within species-by-site occurrences. Traits and
-  #    ages are never pooled across sites.
-  # ------------------------------------------------------------------
-  mean_or_na <- function(x) {
-    value <- mean(x, na.rm = TRUE)
-    if (is.nan(value)) NA_real_ else value
-  }
-
-  keys <- site_morphotype[, c("species", "site")]
-  sp_site <- stats::aggregate(
-    site_morphotype[, c("age_ma", .pgls_trait_cols)],
-    by = keys, FUN = mean_or_na
-  )
-  morphotypes <- stats::aggregate(
-    list(morphotype = site_morphotype$morphotype), by = keys,
-    FUN = function(x) paste(sort(unique(x)), collapse = "|")
-  )
-  reported <- stats::aggregate(
-    site_morphotype[, c("genus_reported", "family_reported", "order_reported")],
-    by = keys, FUN = .pgls_resolve_reported_taxon
-  )
-  sp_site <- merge(sp_site, morphotypes, by = c("species", "site"), sort = FALSE)
-  sp_site <- merge(sp_site, reported, by = c("species", "site"), sort = FALSE)
-
-  sp_site <- .pgls_apply_taxonomy_scenario(sp_site, taxonomy_scenario)
-  sp_site$fossil_name <- make.unique(gsub(
-    "[^[:alnum:]]+", "_", paste(sp_site$species, sp_site$site)
-  ))
+  sp_site <- .pgls_occurrences(specimen_data, site_morphotype,
+                               .pgls_trait_cols, taxonomy_scenario)
 
   # ------------------------------------------------------------------
   # 6. Impute missing predictors with the calibration-fitted imputers.
@@ -312,18 +201,7 @@ dilp_pgls <- function(specimen_data,
   tree          <- placement$tree
   placement_log <- placement$log
 
-  unmatched <- placement_log$placed & placement_log$placement_level == "root"
-  if (any(unmatched)) {
-    warning(sum(unmatched), " occurrence(s) matched no calibration taxon ",
-            "below the root and were placed at the root. See $unmatched_taxa.",
-            call. = FALSE)
-  }
-  if (any(!placement_log$placed)) {
-    failed <- placement_log[!placement_log$placed, ]
-    warning("Dropping ", nrow(failed), " occurrence(s) that failed ",
-            "phylogenetic placement: ",
-            paste(failed$fossil_name, collapse = ", "), call. = FALSE)
-  }
+  .pgls_warn_placement(placement_log)
 
   placed_names <- placement_log$fossil_name[placement_log$placed]
   keep         <- sp_site$fossil_name %in% placed_names
@@ -357,14 +235,16 @@ dilp_pgls <- function(specimen_data,
   # ------------------------------------------------------------------
   # 9. Build design matrices and predict per occurrence
   # ------------------------------------------------------------------
-  design <- function(traits) {
+  design <- function(traits, beta) {
     X <- cbind(`(Intercept)` = 1, as.matrix(traits))
-    X[, names(pgls_beta_mat), drop = FALSE]
+    X[, names(beta), drop = FALSE]
   }
+  X_mat <- design(trait_mat, pgls_beta_mat)
+  X_map <- design(trait_map, pgls_beta_map)
 
-  sp_site$MAT.PIP <- as.numeric(design(trait_mat) %*% pgls_beta_mat) +
+  sp_site$MAT.PIP <- as.numeric(X_mat %*% pgls_beta_mat) +
                        phylo_adj_mat[sp_site$fossil_name]
-  log_map_pip     <- as.numeric(design(trait_map) %*% pgls_beta_map) +
+  log_map_pip     <- as.numeric(X_map %*% pgls_beta_map) +
                        phylo_adj_map[sp_site$fossil_name]
   sp_site$MAP.PIP <- exp(log_map_pip)
 
@@ -385,20 +265,26 @@ dilp_pgls <- function(specimen_data,
   sp_site$.log_map <- NULL
 
   # ------------------------------------------------------------------
-  # 11. Attach RMSE-based uncertainty from 10-fold site-grouped
-  #     cross-validation (Boyko et al., in prep). MAT error is symmetric
-  #     (degrees C); MAP errors are asymmetric, back-transformed from the log scale.
+  # 11. Compute nominal site intervals. Keep the earlier RMSE summaries
+  #     available for callers that use the original error columns.
   # ------------------------------------------------------------------
   log_map_site <- log(results$MAP.PIP)
   results$MAT.PIP.error       <- pgls_rmse_mat
   results$MAP.PIP.error.plus  <- exp(log_map_site + pgls_rmse_log_map) - results$MAP.PIP
   results$MAP.PIP.error.minus <- results$MAP.PIP - exp(log_map_site - pgls_rmse_log_map)
 
-  message(
-    "Uncertainty columns (MAT.PIP.error, MAP.PIP.error.*) are RMSE-based, ",
-    "derived from 10-fold site-grouped cross-validation reported in ",
-    "Boyko et al. (in prep). They do not account for phylogenetic placement uncertainty."
+  half_width_mat <- .pgls_site_half_width(
+    X_mat, phylomat, fossil_occurrences, sp_site$site, results$site,
+    pgls_lambda_mat, pgls_uncertainty_mat
   )
+  half_width_map <- .pgls_site_half_width(
+    X_map, phylomat, fossil_occurrences, sp_site$site, results$site,
+    pgls_lambda_map, pgls_uncertainty_map
+  )
+  results$MAT.PIP.lower_95 <- results$MAT.PIP - half_width_mat
+  results$MAT.PIP.upper_95 <- results$MAT.PIP + half_width_mat
+  results$MAP.PIP.lower_95 <- exp(log_map_site - half_width_map)
+  results$MAP.PIP.upper_95 <- exp(log_map_site + half_width_map)
 
   list(
     results             = as.data.frame(results),
@@ -410,22 +296,153 @@ dilp_pgls <- function(specimen_data,
     unmatched_taxa      = unmatched_taxa,
     imputation_summary  = imputation_summary,
     processed_leaf_data = processed,
-    processed_site_data = as.data.frame(processed_site_data)
+    processed_site_data = as.data.frame(traits$site)
   )
+}
+
+.pgls_validate_specimens <- function(specimen_data) {
+  colnames(specimen_data) <- colnameClean(specimen_data)
+
+  required_cols <- c("site", "morphotype", "genus", "family", "order", "age_ma")
+  missing_cols  <- required_cols[!required_cols %in% colnames(specimen_data)]
+  if (length(missing_cols) > 0) {
+    stop(paste("specimen_data is missing required columns:",
+               paste(missing_cols, collapse = ", ")))
+  }
+  if (!"species" %in% colnames(specimen_data)) {
+    specimen_data$species <- NA_character_
+  }
+
+  if (anyNA(specimen_data$site) ||
+      any(!nzchar(trimws(as.character(specimen_data$site))))) {
+    stop("Every row of specimen_data needs a site.")
+  }
+  if (anyNA(specimen_data$morphotype) ||
+      any(!nzchar(trimws(as.character(specimen_data$morphotype))))) {
+    stop("Every row of specimen_data needs a morphotype.")
+  }
+
+  specimen_data$age_ma <- suppressWarnings(as.numeric(specimen_data$age_ma))
+  if (any(!is.finite(specimen_data$age_ma)) || any(specimen_data$age_ma < 0)) {
+    stop("age_ma must be a finite, non-negative site age for every row.")
+  }
+  age_spread <- tapply(specimen_data$age_ma, specimen_data$site,
+                       function(x) diff(range(x)))
+  if (any(age_spread > 0)) {
+    warning("age_ma varies within site(s): ",
+            paste(names(age_spread)[age_spread > 0], collapse = ", "),
+            ". Occurrence ages are averaged within site-morphotype.",
+            call. = FALSE)
+  }
+  specimen_data
+}
+
+.pgls_occurrences <- function(specimen_data, site_morphotype, trait_cols,
+                              taxonomy_scenario) {
+  site_morphotype <- as.data.frame(site_morphotype)
+  site_morphotype$site <- as.character(site_morphotype$site)
+  site_morphotype$morphotype <- as.character(site_morphotype$morphotype)
+  taxonomy <- .pgls_morphotype_taxonomy(specimen_data)
+  taxonomy <- taxonomy[match(
+    paste(site_morphotype$site, site_morphotype$morphotype, sep = "\r"),
+    paste(taxonomy$site, taxonomy$morphotype, sep = "\r")
+  ), ]
+  if (anyNA(taxonomy$site)) {
+    stop("Failed to reattach taxonomy to one or more processed morphotypes.")
+  }
+
+  # An occurrence is identified by its binomial where one was assigned, and by
+  # its morphotype otherwise. Collapsing every unnamed morphotype at a site
+  # into a single "species" would silently merge distinct fossils.
+  genus_label     <- .pgls_strip_taxon_markers(taxonomy$genus)
+  species_epithet <- .pgls_strip_quotes(taxonomy$species)
+  genus_label[is.na(genus_label)]         <- ""
+  species_epithet[is.na(species_epithet)] <- ""
+  named_taxon <- gsub("[[:space:]]+", " ",
+                      trimws(paste(genus_label, species_epithet)))
+  site_morphotype$species <- ifelse(
+    nzchar(genus_label) & nzchar(species_epithet),
+    named_taxon,
+    site_morphotype$morphotype
+  )
+  site_morphotype$genus_reported  <- .pgls_normalise_taxon(taxonomy$genus)
+  site_morphotype$family_reported <- .pgls_normalise_taxon(taxonomy$family)
+  site_morphotype$order_reported  <- .pgls_normalise_taxon(taxonomy$order)
+
+  # Combine morphotypes within each species-by-site occurrence.
+  mean_or_na <- function(x) {
+    value <- mean(x, na.rm = TRUE)
+    if (is.nan(value)) NA_real_ else value
+  }
+
+  keys <- site_morphotype[, c("species", "site")]
+  sp_site <- stats::aggregate(
+    site_morphotype[, c("age_ma", trait_cols)],
+    by = keys, FUN = mean_or_na
+  )
+  morphotypes <- stats::aggregate(
+    list(morphotype = site_morphotype$morphotype), by = keys,
+    FUN = function(x) paste(sort(unique(x)), collapse = "|")
+  )
+  reported <- stats::aggregate(
+    site_morphotype[, c("genus_reported", "family_reported", "order_reported")],
+    by = keys, FUN = .pgls_resolve_reported_taxon
+  )
+  sp_site <- merge(sp_site, morphotypes, by = c("species", "site"), sort = FALSE)
+  sp_site <- merge(sp_site, reported, by = c("species", "site"), sort = FALSE)
+
+  sp_site <- .pgls_apply_taxonomy_scenario(sp_site, taxonomy_scenario)
+  sp_site$fossil_name <- make.unique(gsub(
+    "[^[:alnum:]]+", "_", paste(sp_site$species, sp_site$site)
+  ))
+  sp_site
+}
+
+# The rooted scaffold supplies all three covariance blocks. Preserve the
+# unscaled diagonals and include the calibration fit's diagonal jitter.
+.pgls_site_half_width <- function(X, phylomat, fossil_tips, occurrence_sites,
+                                  sites, lambda, calibration) {
+  training_tips <- rownames(calibration$X)
+  V_train <- phylomat[training_tips, training_tips, drop = FALSE]
+  training_diagonal <- diag(V_train) + 1e-6
+  V_train <- V_train * lambda
+  diag(V_train) <- training_diagonal
+  C <- phylomat[fossil_tips, training_tips, drop = FALSE] * lambda
+  weights <- t(solve(V_train, t(C)))
+  A <- X - weights %*% calibration$X
+
+  groups <- split(seq_along(fossil_tips), factor(occurrence_sites, levels = sites))
+  variance <- vapply(groups, function(i) {
+    tips <- fossil_tips[i]
+    V_fossil <- phylomat[tips, tips, drop = FALSE] * lambda
+    diag(V_fossil) <- phylomat[cbind(tips, tips)]
+    A_site <- A[i, , drop = FALSE]
+    S <- calibration$sigma2 * (V_fossil -
+      tcrossprod(weights[i, , drop = FALSE], C[i, , drop = FALSE])) +
+      tcrossprod(A_site %*% calibration$beta_vcov, A_site)
+    # The variance of an equally weighted mean is the mean of the entire
+    # covariance block, including the off-diagonal occurrence covariances.
+    mean(S)
+  }, numeric(1))
+
+  if (any(!is.finite(variance) | variance < -1e-8)) {
+    stop("Invalid site prediction variance.")
+  }
+  stats::qnorm(0.975) * sqrt(pmax(variance, 0) + calibration$tau2)
 }
 
 
 # ----------------------------------------------------------------------
-# Internal: informal (quoted) taxonomy handling
+# Internal: uncertain taxonomy handling
 #
-# Dana Royer (pers. comm., April 2026) specified that order, family, or genus
-# names inside quotation marks are informal and must not be used as
-# phylogenetic evidence in the primary analysis.
+# Quoted ranks and ranks with a trailing question mark are skipped during
+# placement in the primary analysis.
 # ----------------------------------------------------------------------
 # Straight and curly quotation marks, built from code points to keep this
 # file ASCII-only: " and the four Unicode marks U+2018, U+2019, U+201C, U+201D.
 .pgls_quote_marks <- c('"', vapply(c(8216L, 8217L, 8220L, 8221L),
                                    intToUtf8, character(1)))
+.pgls_question_suffix <- "[[:space:]]*[?]+$"
 
 .pgls_is_informal <- function(x) {
   x <- as.character(x)
@@ -433,7 +450,7 @@ dilp_pgls <- function(specimen_data,
   for (mark in .pgls_quote_marks) {
     informal <- informal | grepl(mark, x, fixed = TRUE)
   }
-  informal & !is.na(x)
+  informal | grepl(.pgls_question_suffix, .pgls_strip_quotes(x))
 }
 
 .pgls_strip_quotes <- function(x) {
@@ -442,6 +459,10 @@ dilp_pgls <- function(specimen_data,
     x <- gsub(mark, "", x, fixed = TRUE)
   }
   trimws(gsub("[[:space:]]+", " ", x))
+}
+
+.pgls_strip_taxon_markers <- function(x) {
+  sub(.pgls_question_suffix, "", .pgls_strip_quotes(x))
 }
 
 .pgls_normalise_taxon <- function(x) {
@@ -464,7 +485,7 @@ dilp_pgls <- function(specimen_data,
   for (rank in c("genus", "family", "order")) {
     reported <- .pgls_normalise_taxon(data[[paste0(rank, "_reported")]])
     informal <- .pgls_is_informal(reported)
-    cleaned  <- .pgls_normalise_taxon(.pgls_strip_quotes(reported))
+    cleaned  <- .pgls_normalise_taxon(.pgls_strip_taxon_markers(reported))
     if (scenario == "formal_only") cleaned[informal] <- "unknown"
 
     data[[paste0(rank, "_reported")]] <- reported
@@ -562,6 +583,21 @@ dilp_pgls <- function(specimen_data,
 }
 
 
+.pgls_warn_placement <- function(placement_log) {
+  unmatched <- placement_log$placed & placement_log$placement_level == "root"
+  if (any(unmatched)) {
+    warning(sum(unmatched), " occurrence(s) matched no calibration taxon ",
+            "below the root and were placed at the root. See $unmatched_taxa.",
+            call. = FALSE)
+  }
+  if (any(!placement_log$placed)) {
+    failed <- placement_log[!placement_log$placed, ]
+    warning("Dropping ", nrow(failed), " occurrence(s) that failed ",
+            "phylogenetic placement: ",
+            paste(failed$fossil_name, collapse = ", "), call. = FALSE)
+  }
+}
+
 # ----------------------------------------------------------------------
 # Internal: report occurrences whose taxonomy matched nothing below the root
 # ----------------------------------------------------------------------
@@ -605,6 +641,16 @@ dilp_pgls <- function(specimen_data,
 # never enter the genus lookup.
 # ----------------------------------------------------------------------
 .pgls_place_fossils <- function(tree, occurrences, name_table) {
+  if (nrow(occurrences) == 0L) {
+    log <- occurrences[, c("fossil_name", "species", "site", "age_ma")]
+    log$placed <- logical()
+    for (field in c("placement_level", "placement_target", "target",
+                    "age_fallback", "error")) {
+      log[[field]] <- character()
+    }
+    return(list(tree = tree, log = log))
+  }
+
   scaffold_tips   <- tree$tip.label
   scaffold_genera <- sub("_.*$", "", scaffold_tips)
   log_rows <- vector("list", nrow(occurrences))
